@@ -54,9 +54,6 @@
     <button class="menu-btn btn-primary" id="btn-solo">
       <span class="btn-icon">⬡</span> INICIAR MISIÓN
     </button>
-    <button class="menu-btn btn-secondary" id="btn-multi">
-      <span class="btn-icon">⬡</span> MULTIJUGADOR
-    </button>
     <button class="menu-btn btn-accent" id="btn-demo">
       <span class="btn-icon">⬡</span> DEMO RÁPIDA
     </button>
@@ -137,18 +134,14 @@
       <div id="briefing-text" class="briefing-text-content"></div>
 
       <div class="controls-section">
-        <h3 class="brief-section-title">CONTROLES</h3>
+        <h3 class="brief-section-title">CÓMO JUGAR</h3>
         <div class="controls-grid">
           <div class="controls-col">
-            <div class="controls-label">JUGADOR 1 — Q W E R T Y U</div>
-            <div class="controls-keys">Clic izquierdo — seleccionar/ejecutar nodo</div>
-            <div class="controls-keys">Clic derecho — acción rápida</div>
-            <div class="controls-keys">ESC — deseleccionar</div>
-          </div>
-          <div class="controls-col">
-            <div class="controls-label">JUGADOR 2 — 1 2 3 4 5 6 7</div>
-            <div class="controls-keys">Ctrl+Espacio — pausar propagación (3s)</div>
-            <div class="controls-keys">Clic en nodo (sin herramienta) — ver info</div>
+            <div class="controls-keys">🖱 <b>Clic en un nodo</b> — ver ficha y opciones de acción</div>
+            <div class="controls-keys">🖱 <b>Clic derecho</b> — acción rápida (proteger / neutralizar)</div>
+            <div class="controls-keys">📡 <b>ANÁLISIS</b> en el HUD — analizar toda la red</div>
+            <div class="controls-keys">⌨ <b>ESC</b> — cerrar tarjeta de nodo</div>
+            <div class="controls-keys">⌨ <b>Ctrl+Espacio</b> — pausar propagación 3s</div>
           </div>
         </div>
       </div>
@@ -184,6 +177,7 @@
     </div>
 
     <div class="hud-right">
+      <button class="hud-btn hud-btn-analysis" id="btn-global-analysis">📡 ANÁLISIS</button>
       <button class="hud-btn" onclick="window.Game.togglePause()">⏸ PAUSA</button>
       <button class="hud-btn hud-btn-danger" onclick="window.Game.showMenu()">✕ SALIR</button>
     </div>
@@ -192,67 +186,48 @@
   <!-- ── Canvas ── -->
   <canvas id="game-canvas"></canvas>
 
-  <!-- ── Left Panel: Players + Tools ── -->
-  <aside class="side-panel side-left">
-
-    <!-- Player list (names + energy) -->
-    <div id="player-list" class="player-list-wrap"></div>
-
-    <!-- Energy bar for local player -->
-    <div class="energy-wrap-hud">
-      <span class="hud-label">ENERGÍA</span>
-      <div class="energy-track">
-        <div class="energy-bar" id="energy-bar"></div>
+  <!-- ── Floating Node Card ── -->
+  <div id="node-card" class="node-card" style="display:none">
+    <div class="node-card-header">
+      <span id="node-card-avatar" class="node-card-avatar">👤</span>
+      <div class="node-card-identity">
+        <div id="node-card-name" class="node-card-name"></div>
+        <div id="node-card-status" class="node-card-status"></div>
       </div>
+      <button id="node-card-close" class="node-card-close">✕</button>
     </div>
-
-    <!-- Tool panel filled by ui.js -->
-    <div class="tool-panel" id="tool-panel"></div>
-  </aside>
-
-  <!-- ── Right Panel: Info + Objectives + Log ── -->
-  <aside class="side-panel side-right">
-    <div class="info-panel" id="info-panel">
-      <div class="info-placeholder">Clic en un nodo para ver detalles</div>
+    <div class="node-card-tox">
+      <div class="card-tox-track">
+        <div id="node-card-tox-bar" class="card-tox-fill"></div>
+      </div>
+      <span id="node-card-tox-val" class="card-tox-val">Toxicidad: 0%</span>
     </div>
+    <div id="node-card-backstory" class="node-card-backstory"></div>
+    <div id="node-card-actions" class="node-card-actions"></div>
+  </div>
 
-    <div class="objectives-panel">
-      <div class="panel-title">OBJETIVOS</div>
-      <div id="objective-list" class="objective-list"></div>
-    </div>
+  <!-- ── Objectives overlay (top-right) ── -->
+  <div class="objectives-overlay">
+    <div class="panel-title">OBJETIVOS</div>
+    <div id="objective-list" class="objective-list"></div>
+  </div>
 
-    <div class="event-panel" id="event-panel">
-      <div class="panel-title">REGISTRO</div>
-      <div class="event-log" id="event-log"></div>
-    </div>
-  </aside>
+  <!-- ── Case Log strip (bottom) ── -->
+  <div class="case-log">
+    <span class="case-log-label">CASO</span>
+    <div id="case-log-entries" class="case-log-entries"></div>
+  </div>
 
   <!-- ── Narrative Box ── -->
-  <div id="narrative-wrap" class="narrative-wrap" style="display:none">
-    <div id="narrative-box" class="narrative-box">
-      <div class="npc-avatar" id="npc-avatar">💬</div>
-      <div class="narrative-content">
-        <div class="npc-name" id="npc-name"></div>
-        <div class="narrative-text" id="narrative-text"></div>
-      </div>
-      <button class="narrative-close"
-              onclick="document.getElementById('narrative-wrap').style.display='none'">✕</button>
-    </div>
-  </div>
+  <div id="narrative-box" class="narrative-box"></div>
 
   <!-- ── Decision Panel ── -->
-  <div id="decision-panel" class="decision-overlay" style="display:none">
-    <div class="decision-box">
-      <div class="decision-urgency" id="decision-urgency">⚠ DECISIÓN REQUERIDA</div>
-      <div class="decision-text" id="decision-text"></div>
-      <div class="decision-choices" id="decision-choices"></div>
-    </div>
-  </div>
+  <div id="decision-panel" class="decision-overlay" style="display:none"></div>
 
   <!-- ── Floyd Matrix Overlay ── -->
   <div id="floyd-overlay" class="floyd-overlay" style="display:none">
     <div class="floyd-box">
-      <div class="floyd-title">GLOBALNET — Matriz de Distancias</div>
+      <div class="floyd-title">RED GLOBAL — Análisis de Distancias</div>
       <div id="floyd-matrix" class="floyd-matrix"></div>
       <button class="btn-ghost-sm"
               onclick="document.getElementById('floyd-overlay').style.display='none'">CERRAR</button>
@@ -260,13 +235,7 @@
   </div>
 
   <!-- ── Sinergia Toast ── -->
-  <div id="sinergia-toast" class="sinergia-toast" style="display:none">
-    <div class="sinergia-icon">⚡</div>
-    <div class="sinergia-info">
-      <div class="sinergia-label">SINERGÍA ACTIVADA</div>
-      <div class="sinergia-name" id="sinergia-name"></div>
-    </div>
-  </div>
+  <div id="sinergia-toast" class="sinergia-toast" style="display:none"></div>
 
   <!-- ── Generic Toasts ── -->
   <div id="toast-container" class="toast-container"></div>

@@ -50,10 +50,10 @@
 
   // ── Canvas sizing ─────────────────────────────────────────────────────────────
   function resizeCanvas() {
-    const panelW = 220;
-    const hudH   = 44;
-    const W = Math.max(400, window.innerWidth  - panelW * 2);
-    const H = Math.max(300, window.innerHeight - hudH);
+    const hudH      = 44;
+    const caseLogH  = 88;
+    const W = Math.max(400, window.innerWidth);
+    const H = Math.max(300, window.innerHeight - hudH - caseLogH);
     renderer.resize(W, H);
   }
   window.addEventListener('resize', resizeCanvas);

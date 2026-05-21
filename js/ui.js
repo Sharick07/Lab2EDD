@@ -1,23 +1,45 @@
 'use strict';
 (function () {
+
 const { TOOLS, gameState } = window.GameStateModule;
-const { ENDINGS, MISSIONS } = window.MissionModule;
+const { MISSIONS }         = window.MissionModule;
+
+// ── Action definitions (thematic — no algorithm names shown to player) ────────
+const ACTIONS = {
+  investigate: { tool: 'SCANNER',    twoNode: false },
+  trace:       { tool: 'TRACER',     twoNode: false },
+  safepath:    { tool: 'PATHFINDER', twoNode: true  },
+  repair:      { tool: 'WELDER',     twoNode: false },
+  blockflow:   { tool: 'FLOWGATE',   twoNode: true  },
+  protect:     { special: 'protect'    },
+  neutralize:  { special: 'neutralize' },
+};
+
+const TOOL_LABELS = {
+  SCANNER:   'Investigación de conexiones',
+  TRACER:    'Rastreo de origen',
+  PATHFINDER:'Ruta segura',
+  GLOBALNET: 'Análisis global',
+  WELDER:    'Reparación de red',
+  WELDER_K:  'Reparación de red',
+  FLOWGATE:  'Bloqueo de flujo',
+};
 
 // ─── UIManager ────────────────────────────────────────────────────────────────
 class UIManager {
-  constructor(renderer, ranking, network) {
+  constructor(renderer, ranking, net) {
     this.renderer = renderer;
     this.ranking  = ranking;
-    this.net      = network;
+    this.net      = net;
     this.gs       = gameState;
-    this._hintTimer = 0;
-    this._hintShown = new Set();
-    this._narrativeQueue = [];
-    this._narrativeDisplayTimer = 0;
+
+    this._narrativeQueue   = [];
     this._currentNarrative = null;
-    this._sinergiaTimer = 0;
-    this._sinergiaName  = '';
-    this._screenShake   = 0;
+    this._selectedCardNode = null;
+    this._lastSelected     = null;
+    this._pendingAction    = null; // { tool, firstNodeId } — waiting for 2nd click
+    this._hintTimeout      = null;
+    this._hintShown        = new Set();
 
     this._bindElements();
     this._bindGameEvents();
@@ -25,140 +47,150 @@ class UIManager {
     this.showScreen('main-menu');
   }
 
+  // ── Screens ──────────────────────────────────────────────────────────────
   showScreen(name) {
     Object.entries(this.screens).forEach(([k, el]) => {
       if (el) el.classList.toggle('active', k === name);
     });
-    this.gs.phase = name === 'game' ? 'GAME' : (name === 'results' ? 'RESULTS' : name.toUpperCase().replace('-','_'));
   }
 
-  // ─── Main Menu ─────────────────────────────────────────────────────────────
   _bindElements() {
     const $ = id => document.getElementById(id);
     this.$ = $;
 
     this.screens = {
       'main-menu': $('screen-menu'),
-      'lobby':     $('screen-lobby'),
       'briefing':  $('screen-briefing'),
       'game':      $('screen-game'),
       'results':   $('screen-results'),
       'ranking':   $('screen-ranking'),
     };
 
-    // Menus
-    this.btnSolo      = $('btn-solo');
-    this.btnMulti     = $('btn-multi');
-    this.btnRanking   = $('btn-ranking');
-    this.btnDemo      = $('btn-demo');
-    this.missionSel   = $('mission-select');
-
-    // Lobby
-    this.lobbyCode    = $('lobby-code');
-    this.lobbyPlayers = $('lobby-players');
-    this.btnReady     = $('btn-ready');
-    this.btnLeaveLobby= $('btn-leave-lobby');
-    this.inputJoinCode= $('input-join-code');
-    this.inputName    = $('input-player-name');
-    this.btnCreate    = $('btn-create-room');
-    this.btnJoin      = $('btn-join-room');
+    // Menu
+    this.btnSolo    = $('btn-solo');
+    this.btnDemo    = $('btn-demo');
+    this.btnRanking = $('btn-ranking');
+    this.missionSel = $('mission-select');
 
     // Briefing
-    this.briefingText = $('briefing-text');
+    this.briefingText    = $('briefing-text');
     this.btnStartMission = $('btn-start-mission');
-    this.btnBackMenu  = $('btn-back-menu');
+    this.btnBackMenu     = $('btn-back-menu');
 
-    // Game HUD
+    // HUD
     this.hudToxicity  = $('hud-toxicity');
     this.hudToxBar    = $('hud-tox-bar');
     this.hudTimer     = $('hud-timer');
     this.hudMission   = $('hud-mission');
-    this.toolPanel    = $('tool-panel');
-    this.infoPanel    = $('info-panel');
-    this.eventPanel   = $('event-panel');
     this.objectiveList= $('objective-list');
-    this.narrativeBox = $('narrative-box');
+
+    // Overlays
+    this.narrativeBox   = $('narrative-box');
     this.decisionsPanel = $('decision-panel');
     this.sinergiaToast  = $('sinergia-toast');
-    this.floydMatrixEl  = $('floyd-matrix');
-    this.playerList   = $('player-list');
+
+    // Case log
+    this.caseLogEntries = $('case-log-entries');
 
     // Results
-    this.resultsTitle = $('results-title');
+    this.resultsTitle     = $('results-title');
     this.resultsNarrative = $('results-narrative');
-    this.resultsStats = $('results-stats');
-    this.btnNextMission = $('btn-next-mission');
-    this.btnMainMenu  = $('btn-main-menu-from-results');
+    this.resultsStats     = $('results-stats');
+    this.btnNextMission   = $('btn-next-mission');
+    this.btnMainMenu      = $('btn-main-menu-from-results');
 
     // Ranking
-    this.rankingTable = $('ranking-table-body');
+    this.rankingTable    = $('ranking-table-body');
     this.btnCloseRanking = $('btn-close-ranking');
   }
 
+  // ── Game event wiring ─────────────────────────────────────────────────────
   _bindGameEvents() {
     const ev = this.gs.events;
 
     ev.on('game:started', () => {
-      this._updateToolPanel();
-      this._updateObjectives();
+      this._logCase('📂 Caso abierto. Haz clic en los nodos para investigar.', 'info');
       this._startHintSystem();
     });
 
-    ev.on('node:corrupted',  d => { this._flashHUD('danger'); window.SoundModule.soundManager?.play('node_corrupted'); });
-    ev.on('node:recovered',  d => { window.SoundModule.soundManager?.play('node_recovered'); });
-    ev.on('node:silenced',   d => { window.SoundModule.soundManager?.play('node_silenced'); });
-    ev.on('hub:critical',    d => { this._flashHUD('danger'); window.SoundModule.soundManager?.play('hub_critical'); });
-    ev.on('node:bot-spawned',d => { window.SoundModule.soundManager?.play('bot_spawn'); });
-
-    ev.on('algorithm:started',   d => { this._updateToolPanel(); });
-    ev.on('algorithm:step',      d => {
-      this.renderer.onAlgorithmStep(d.step, d.color);
-      this._updateInfoPanel();
+    ev.on('node:corrupted', d => {
+      const n = this.gs.graph?.getNode(d.nodeId);
+      if (n) this._logCase(`⚠️ ${n.alias} ha sido comprometido`, 'danger');
+      this._updateHUD();
+      if (this._selectedCardNode?.id === d.nodeId) this._refreshNodeCard();
     });
-    ev.on('algorithm:complete',  d => { this._updateToolPanel(); this._updateInfoPanel(); });
-    ev.on('dijkstra:path-found', d => { this._showPathInfo(d); });
-    ev.on('fw:complete',         d => { this._showFloydInfo(d); });
-    ev.on('ff:complete',         d => { this._showFFInfo(d); });
-    ev.on('mst:complete',        d => { this._showMSTInfo(d); });
 
-    ev.on('mission:objective-complete', d => { this._updateObjectives(); this._showObjectiveToast(d.objective); });
+    ev.on('node:recovered', d => {
+      const n = this.gs.graph?.getNode(d.nodeId);
+      if (n) this._logCase(`💚 ${n.alias} se recuperó`, 'ok');
+      if (this._selectedCardNode?.id === d.nodeId) this._refreshNodeCard();
+    });
+
+    ev.on('node:protected', d => {
+      const n = this.gs.graph?.getNode(d.nodeId);
+      if (n) this._logCase(`🛡 Protegiste a ${n.alias}`, 'ok');
+      if (this._selectedCardNode?.id === d.nodeId) this._refreshNodeCard();
+    });
+
+    ev.on('bot:neutralized', d => {
+      const n = this.gs.graph?.getNode(d.nodeId);
+      if (n) this._logCase(`⚡ Amenaza neutralizada: ${n.alias}`, 'ok');
+      this._hideNodeCard();
+    });
+
+    ev.on('algorithm:complete', d => {
+      const r = d.result || {};
+      const msgs = {
+        SCANNER:    () => `🔍 Investigadas ${r.visitedCount ?? '?'} conexiones`,
+        TRACER:     () => `🧵 Rastro seguido — ${r.pathLength ?? '?'} nodos recorridos`,
+        PATHFINDER: () => r.cost < Infinity ? `🗺 Ruta encontrada — ${r.path?.length ?? '?'} saltos, peso ${r.cost?.toFixed(1)}` : '🗺 Sin ruta disponible',
+        GLOBALNET:  () => `📡 Análisis completado — Nodo más conectado: ${r.mostCentral ?? '?'}`,
+        WELDER:     () => `🔧 Red reparada — ${r.edgeCount ?? '?'} conexiones restauradas`,
+        WELDER_K:   () => `🔧 Red reparada — ${r.edgeCount ?? '?'} conexiones restauradas`,
+        FLOWGATE:   () => `🚫 Flujo bloqueado — ${r.minCutEdges?.length ?? '?'} rutas cortadas`,
+      };
+      const msg = msgs[d.toolName]?.() ?? '✅ Acción completada';
+      this._logCase(msg, 'ok');
+      window.SoundModule.soundManager?.play('algorithm_complete');
+    });
+
+    ev.on('ff:complete', () => {
+      const el = this.$('mincut-action');
+      if (el) { el.style.display = 'flex'; setTimeout(() => { el.style.display = 'none'; }, 10000); }
+    });
+
+    ev.on('mission:objective-complete', d => {
+      this._updateObjectives();
+      this._logCase(`✅ Pista resuelta: ${d.objective?.text}`, 'objective');
+      window.SoundModule.soundManager?.play('objective_complete');
+    });
+
     ev.on('mission:event:NARRATIVE', d => this._queueNarrative(d));
-    ev.on('ui:narrative',        d => this._queueNarrative(d));
-    ev.on('ui:decision',         d => this._showDecision(d));
-    ev.on('ui:decision-resolved',d => this._hideDecision());
+    ev.on('ui:narrative',   d => this._queueNarrative(d));
+    ev.on('ui:decision',    d => this._showDecision(d));
+    ev.on('ui:decision-resolved', () => this._hideDecision());
 
-    ev.on('sinergia:activated',  d => { this._showSinergia(d.sinergia); });
-    ev.on('propagation:tick',    d => { this._updateHUD(); });
-
-    ev.on('game:ended',  d => { this._showResults(d); });
-    ev.on('node:protected',   d => { this._showNodeInfo(this.gs.graph.getNode(d.nodeId)); });
-    ev.on('bot:neutralized',  d => { this._showNodeInfo(this.gs.graph.getNode(d.nodeId)); });
-
-    ev.on('network:player-joined', d => this._updateLobby());
-    ev.on('network:player-left',   d => this._updateLobby());
-    ev.on('network:game-start',    () => this._startGameFromLobby());
-    ev.on('network:algorithm-sync', d => {
-      const tool = Object.values(TOOLS).find(t => t.algorithm === d.algorithm);
-      if (tool) this.gs.executeAlgorithm(null, tool.name, d.startNodeId, d.endNodeId);
+    ev.on('sinergia:activated', d => {
+      this._logCase(`⚡ Combinación detectada: ${d.sinergia?.name}`, 'sinergia');
+      this._showSinergia(d.sinergia);
     });
 
-    ev.on('mission:phase-change', d => {
-      this._queueNarrative({ text: d.text, npcId: 'system', urgency: true });
+    ev.on('propagation:tick', () => this._updateHUD());
+
+    ev.on('hub:critical', d => {
+      const n = this.gs.graph?.getNode(d.nodeId);
+      if (n) this._logCase(`🚨 ¡ALERTA! ${n.alias} está a punto de colapsar`, 'danger');
     });
+
+    ev.on('game:ended', d => this._showResults(d));
   }
 
+  // ── Input binding ─────────────────────────────────────────────────────────
   _bindInputs() {
-    // Main menu
-    this.btnSolo?.addEventListener('click', () => this._startSolo());
-    this.btnMulti?.addEventListener('click', () => this._openMultiplayer());
-    this.btnDemo?.addEventListener('click',  () => this._startDemo());
+    // Menu
+    this.btnSolo?.addEventListener('click',    () => this._startSolo());
+    this.btnDemo?.addEventListener('click',    () => this._startDemo());
     this.btnRanking?.addEventListener('click', () => this._showRanking());
-
-    // Lobby
-    this.btnCreate?.addEventListener('click', () => this._createRoom());
-    this.btnJoin?.addEventListener('click',   () => this._joinRoom());
-    this.btnReady?.addEventListener('click',  () => this._setReady());
-    this.btnLeaveLobby?.addEventListener('click', () => { this.net.disconnect(); this.showScreen('main-menu'); });
 
     // Briefing
     this.btnStartMission?.addEventListener('click', () => this._launchMission());
@@ -171,52 +203,73 @@ class UIManager {
     // Ranking
     this.btnCloseRanking?.addEventListener('click', () => this.showScreen('main-menu'));
 
-    // Game canvas
+    // Global analysis
+    this.$('btn-global-analysis')?.addEventListener('click', () => this._globalAnalysis());
+
+    // Node card close
+    this.$('node-card-close')?.addEventListener('click', () => this._hideNodeCard());
+
+    // Canvas
     const canvas = this.$('game-canvas');
     canvas?.addEventListener('click',       e => this._onCanvasClick(e));
     canvas?.addEventListener('contextmenu', e => { e.preventDefault(); this._onCanvasRightClick(e); });
     canvas?.addEventListener('mousemove',   e => this._onCanvasMouseMove(e));
 
-    // Keyboard shortcuts
-    document.addEventListener('keydown', e => this._onKeyDown(e));
+    // Keyboard: ESC and Ctrl+Space only
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        this._hideNodeCard();
+        this._pendingAction = null;
+        this._showHint('');
+      }
+      if (e.ctrlKey && e.code === 'Space') {
+        e.preventDefault();
+        if (!this.gs.isRunning) return;
+        this.gs.propagation?.pause?.();
+        this._logCase('⏸ Propagación pausada por 3 segundos', 'info');
+        setTimeout(() => this.gs.propagation?.resume?.(), 3000);
+      }
+    });
   }
 
-  // ─── Solo flow ──────────────────────────────────────────────────────────────
+  // ── Solo flow ─────────────────────────────────────────────────────────────
   _startSolo() {
     const mId = parseInt(this.missionSel?.value ?? '1', 10) || 1;
-    this._setupLocalPlayers(1);
+    this._setupPlayer();
     this.gs.loadMission(mId);
     this._showBriefing(mId);
   }
 
   _startDemo() {
-    this._setupLocalPlayers(1);
+    this._setupPlayer();
     this.gs.loadMission(0);
     this._showBriefing(0);
   }
 
-  _setupLocalPlayers(count = 1) {
+  _setupPlayer() {
     const { Player } = window.GameStateModule;
-    const colors = ['#00D4FF', '#FF6600', '#00FF44', '#FF0066'];
-    const names  = ['Detective Alex', 'Detective Beta', 'Detective Gamma', 'Detective Delta'];
-    this.gs.players = [];
-    for (let i = 0; i < count; i++) {
-      const p = new Player(`local_${i}`, names[i], true);
-      p.color = colors[i];
-      this.gs.players.push(p);
-    }
+    const p = new Player('local_0', 'Detective', true);
+    p.color = '#00D4FF';
+    this.gs.players = [p];
     this.gs.localPlayerIdx = 0;
     this.gs.networkMode = 'LOCAL';
   }
 
   _showBriefing(missionId) {
-    const def = missionId === 0 ? window.MissionModule.DEMO_MISSION : MISSIONS[missionId];
-    if (!def || !this.briefingText) return;
-    this.briefingText.innerHTML = def.briefing
-      .map(line => line.startsWith('⚠') || line.startsWith('─')
-        ? `<span class="brief-highlight">${line}</span>`
-        : `<span>${line}</span>`)
-      .join('<br>');
+    const { DEMO_MISSION } = window.MissionModule;
+    const def = missionId === 0 ? DEMO_MISSION : MISSIONS[missionId];
+    if (!def) return;
+
+    const titleEl = this.$('brief-title');
+    if (titleEl) titleEl.textContent = def.title || '';
+
+    if (this.briefingText) {
+      this.briefingText.innerHTML = (def.briefing || [])
+        .map(line => line.startsWith('⚠') || line.startsWith('─')
+          ? `<span class="brief-highlight">${line}</span>`
+          : `<span>${line}</span>`)
+        .join('<br>');
+    }
     this.showScreen('briefing');
   }
 
@@ -226,234 +279,259 @@ class UIManager {
     this.renderer.setGraph(this.gs.graph);
     this.renderer.gs = this.gs;
     this._updateHUD();
-    this._updateToolPanel();
     this._updateObjectives();
-    this._updatePlayerList();
+    // Clear case log
+    if (this.caseLogEntries) this.caseLogEntries.innerHTML = '';
+    this._logCase('📂 Investigación iniciada. Haz clic en un nodo para comenzar.', 'info');
   }
 
-  // ─── Multiplayer flow ───────────────────────────────────────────────────────
-  _openMultiplayer() {
-    this.showScreen('lobby');
-    this._updateLobby();
-  }
-
-  async _createRoom() {
-    const name  = this.inputName?.value?.trim() || 'Detective';
-    const mId   = parseInt(this.missionSel?.value ?? '1') || 1;
-    this._setupLocalPlayers(1);
-    this.gs.players[0].name = name;
-
-    await this.net.connect();
-    if (!this.net.connected) {
-      this._toastMsg('Servidor no disponible. Jugando localmente.', 'warn');
-      this._startSolo();
-      return;
-    }
-
-    try {
-      const { code } = await this.net.createRoom(name, mId);
-      this.gs.roomCode = code;
-      this.gs.loadMission(mId);
-      if (this.lobbyCode) this.lobbyCode.textContent = `Código de sala: ${code}`;
-      this._updateLobby();
-    } catch (e) {
-      this._toastMsg(`Error: ${e}`, 'error');
-    }
-  }
-
-  async _joinRoom() {
-    const code = this.inputJoinCode?.value?.trim()?.toUpperCase();
-    const name = this.inputName?.value?.trim() || 'Detective';
-    if (!code) return;
-
-    await this.net.connect();
-    if (!this.net.connected) { this._toastMsg('Servidor no disponible.', 'error'); return; }
-
-    try {
-      const { room } = await this.net.joinRoom(code, name);
-      const { Player } = window.GameStateModule;
-      const p = new Player(this.net.socket?.id || 'remote', name, true);
-      this.gs.players = [p];
-      this.gs.roomCode = code;
-      this.gs.loadMission(room.missionId);
-      if (this.lobbyCode) this.lobbyCode.textContent = `Sala: ${code}`;
-      room.players.forEach(rp => {
-        if (rp.id !== p.id) {
-          const remote = new Player(rp.id, rp.name, false);
-          this.gs.players.push(remote);
-        }
-      });
-      this._updateLobby();
-    } catch (e) {
-      this._toastMsg(`Error: ${e}`, 'error');
-    }
-  }
-
-  _setReady() {
-    const p = this.gs.localPlayer;
-    if (p) p.ready = true;
-    this.net.setReady();
-    if (this.gs.networkMode === 'LOCAL') this._startGameFromLobby();
-    this._updateLobby();
-  }
-
-  _startGameFromLobby() {
-    this._showBriefing(this.gs.mission?.id ?? 1);
-  }
-
-  _updateLobby() {
-    if (!this.lobbyPlayers) return;
-    this.lobbyPlayers.innerHTML = this.gs.players
-      .map(p => `<div class="lobby-player ${p.ready ? 'ready' : ''}">
-        <span class="player-dot" style="color:${p.color}">●</span>
-        ${p.name} ${p.ready ? '<span class="tag-ready">LISTO</span>' : ''}
-      </div>`).join('');
-  }
-
-  // ─── Game UI ────────────────────────────────────────────────────────────────
+  // ── HUD ──────────────────────────────────────────────────────────────────
   _updateHUD() {
     if (!this.gs.graph) return;
-    const tox = this.gs.graph.globalToxicityLevel();
+    const tox = this.gs.graph.globalToxicityLevel?.() ?? 0;
     const pct = Math.round(tox * 100);
 
-    if (this.hudToxicity)  this.hudToxicity.textContent  = `Toxicidad: ${pct}%`;
-    if (this.hudToxBar)    this.hudToxBar.style.width    = `${pct}%`;
-    if (this.hudToxBar)    this.hudToxBar.className      = `tox-bar ${pct > 70 ? 'crit' : pct > 40 ? 'warn' : ''}`;
+    if (this.hudToxicity) this.hudToxicity.textContent = `${pct}%`;
+    if (this.hudToxBar) {
+      this.hudToxBar.style.width = `${pct}%`;
+      this.hudToxBar.className = `hud-tox-bar${pct > 70 ? ' crit' : pct > 40 ? ' warn' : ''}`;
+    }
 
-    const tr = this.gs.timeRemaining;
-    const mm = Math.floor(tr / 60);
-    const ss = Math.floor(tr % 60);
+    const tr = this.gs.timeRemaining ?? 0;
     if (this.hudTimer) {
+      const mm = Math.floor(tr / 60);
+      const ss = Math.floor(tr % 60);
       this.hudTimer.textContent = `${String(mm).padStart(2,'0')}:${String(ss).padStart(2,'0')}`;
-      this.hudTimer.className = `hud-timer ${tr < 60 ? 'critical' : tr < 180 ? 'warning' : ''}`;
+      this.hudTimer.className = `hud-timer${tr < 60 ? ' critical' : tr < 180 ? ' warning' : ''}`;
     }
 
-    if (this.hudMission) this.hudMission.textContent = this.gs.mission?.title || '';
-
-    // Sound layer update
-    window.SoundModule.soundManager?.updateMusicLayers(tox);
-  }
-
-  _updateToolPanel() {
-    if (!this.toolPanel) return;
-    const player = this.gs.localPlayer;
-    if (!player) return;
-
-    const available = this.gs.mission?.availableTools || [];
-    const allTools  = Object.entries(TOOLS).filter(([k]) => available.includes(k) || (k === 'WELDER_K' && available.includes('WELDER')));
-
-    this.toolPanel.innerHTML = allTools.map(([key, tool]) => {
-      const cd  = player.toolCooldowns[key] ?? 0;
-      const ok  = player.canUseTool(key) || this.gs.mission?.infiniteEnergy;
-      const pct = cd > 0 ? Math.round(cd / tool.cooldown * 100) : 0;
-      const isActive = this.gs.activeAlgorithms.some(a => a.toolName === key && a.playerIdx === this.gs.localPlayerIdx);
-
-      return `<div class="tool-btn ${ok ? '' : 'disabled'} ${isActive ? 'active' : ''}" data-tool="${key}" title="${tool.label} — Tecla [${tool.key}]">
-        <div class="tool-icon" style="color:${tool.color}">${tool.emoji}</div>
-        <div class="tool-name">${tool.label}</div>
-        <div class="tool-key">[${tool.key}]</div>
-        ${cd > 0 ? `<div class="tool-cooldown-bar" style="width:${pct}%"></div>` : ''}
-        ${isActive ? '<div class="tool-active-ring"></div>' : ''}
-        <div class="tool-energy">${tool.energyCost}%</div>
-      </div>`;
-    }).join('');
-
-    // Tool click handlers
-    this.toolPanel.querySelectorAll('.tool-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const toolName = btn.dataset.tool;
-        this._selectTool(toolName);
-      });
-    });
-
-    // Energy bar
-    const energyPct = Math.round(player.energy);
-    const energyEl  = this.$('energy-bar');
-    if (energyEl) { energyEl.style.width = `${energyPct}%`; energyEl.title = `Energía: ${energyPct}%`; }
-  }
-
-  _selectTool(toolName) {
-    const player = this.gs.localPlayer;
-    if (!player) return;
-    if (player.selectedTool === toolName) {
-      player.selectedTool = null;
-    } else {
-      player.selectedTool = toolName;
-    }
-    this._updateToolPanel();
-    this._showHint(`${TOOLS[toolName]?.label}: Selecciona un nodo de inicio (click izquierdo).`);
+    if (this.hudMission) this.hudMission.textContent = this.gs.mission?.title ?? '';
+    window.SoundModule.soundManager?.updateMusicLayers?.(tox);
   }
 
   _updateObjectives() {
     if (!this.objectiveList) return;
-    this.objectiveList.innerHTML = (this.gs.objectives || []).map(obj => {
-      const done = obj.completed;
-      const icon = done ? '✅' : (obj.type === 'PRIMARY' ? '🎯' : '⭐');
-      return `<div class="objective ${done ? 'done' : ''} ${obj.type.toLowerCase()}">
-        ${icon} <span>${obj.text}</span>
-        ${done ? '' : `<span class="obj-pts">+${obj.points}pts</span>`}
-      </div>`;
-    }).join('');
+    this.objectiveList.innerHTML = (this.gs.objectives || []).map(obj =>
+      `<div class="objective${obj.completed ? ' done' : ''}">
+        ${obj.completed ? '✅' : (obj.type === 'PRIMARY' ? '◎' : '◌')} ${obj.text}
+      </div>`
+    ).join('');
   }
 
-  _updatePlayerList() {
-    if (!this.playerList) return;
-    this.playerList.innerHTML = this.gs.players.map((p, i) => {
-      const cd = Object.values(p.toolCooldowns).filter(c => c > 0).length;
-      return `<div class="player-item" style="border-left:3px solid ${p.color}">
-        <span class="player-name">${p.name}</span>
-        <span class="player-energy">⚡ ${Math.round(p.energy)}%</span>
-        ${p.selectedTool ? `<span class="player-tool" style="color:${TOOLS[p.selectedTool]?.color}">${TOOLS[p.selectedTool]?.emoji} ${TOOLS[p.selectedTool]?.label}</span>` : ''}
-        ${p.activeAlgorithm ? `<span class="player-active">${TOOLS[p.activeAlgorithm]?.emoji} ejecutando…</span>` : ''}
-      </div>`;
-    }).join('');
+  // ── Node card (click-driven UI) ───────────────────────────────────────────
+  _onCanvasClick(e) {
+    if (!this.gs.isRunning) return;
+    const node = this.renderer.getNodeAt(e.offsetX, e.offsetY);
+
+    // Second-node selection for two-node actions
+    if (this._pendingAction && node && node.id !== this._pendingAction.firstNodeId) {
+      const { tool, firstNodeId } = this._pendingAction;
+      this._pendingAction = null;
+      this._hideNodeCard();
+      this._showHint('');
+      const from = this.gs.graph?.getNode(firstNodeId);
+      this._logCase(`🔄 Ejecutando acción: ${from?.alias} → ${node.alias}…`, 'info');
+      this.gs.executeAlgorithm(0, tool, firstNodeId, node.id);
+      return;
+    }
+
+    if (node) {
+      this._showNodeCard(node, e.clientX, e.clientY);
+    } else {
+      this._hideNodeCard();
+      this._pendingAction = null;
+    }
   }
 
-  _showNodeInfo(node) {
-    if (!node || !this.infoPanel) return;
-    const em = node.emotional;
-    const bar = (v) => {
-      const pct = Math.round(v * 100);
-      const cls = pct > 70 ? 'danger' : pct > 40 ? 'warn' : 'safe';
-      return `<div class="emo-bar ${cls}" style="width:${pct}%"></div>`;
-    };
+  _onCanvasRightClick(e) {
+    if (!this.gs.isRunning) return;
+    const node = this.renderer.getNodeAt(e.offsetX, e.offsetY);
+    if (!node) return;
     const { NodeType } = window.GraphModule;
-
-    this.infoPanel.innerHTML = `
-      <div class="info-header" style="border-left:3px solid ${this._nodeColor(node)}">
-        <div class="info-alias">${node.alias}</div>
-        <div class="info-type">${node.type} · ${node.state}</div>
-      </div>
-      ${node.backstory ? `<div class="info-backstory">${node.backstory}</div>` : ''}
-      <div class="info-emo">
-        <div class="emo-row"><span>Confianza</span>${bar(em.confianza)}<span>${Math.round(em.confianza*100)}%</span></div>
-        <div class="emo-row"><span>Estrés</span>${bar(em.estres)}<span>${Math.round(em.estres*100)}%</span></div>
-        <div class="emo-row"><span>Toxicidad</span>${bar(em.toxicidad)}<span>${Math.round(em.toxicidad*100)}%</span></div>
-        <div class="emo-row"><span>Apoyo</span>${bar(em.apoyo_social)}<span>${Math.round(em.apoyo_social*100)}%</span></div>
-        <div class="emo-row"><span>Vulnerab.</span>${bar(em.vulnerabilidad)}<span>${Math.round(em.vulnerabilidad*100)}%</span></div>
-      </div>
-      <div class="info-actions">
-        ${node.type === NodeType.BOT
-          ? `<button class="action-btn danger" onclick="window.Game.neutralizeBot('${node.id}')">⚡ Neutralizar Bot (-30%⚡)</button>`
-          : `<button class="action-btn" onclick="window.Game.protectNode('${node.id}')">🛡 Proteger (-20%⚡)</button>`}
-        ${this.gs.ffResult?.minCutEdges?.some(e => e.fromId === node.id || e.toId === node.id)
-          ? `<button class="action-btn danger" onclick="window.Game.applyMinCut()">✂ Corte Mínimo</button>` : ''}
-      </div>`;
+    if (node.type === NodeType.BOT) {
+      this.gs.neutralizeBot(node.id, 0);
+    } else {
+      this.gs.protectNode(node.id, 0);
+    }
+    this._hideNodeCard();
   }
 
-  _nodeColor(node) {
-    const { COLORS } = window.RendererModule;
-    if (node.type === 'BOT') return COLORS.nodeBot;
-    return { ACTIVE:'#00D4FF', STRESSED:'#FFB800', AT_RISK:'#FF9900', COMPROMISED:'#FF3B3B', RECOVERED:'#00FF8C', RESILIENT:'#00FFCC', SILENCED:'#3A3A4A' }[node.state] || '#4A6FA5';
-  }
-
-  _updateInfoPanel() {
+  _onCanvasMouseMove(e) {
     const player = this.gs.localPlayer;
-    if (player?.selectedNode) this._showNodeInfo(player.selectedNode);
-    this._updatePlayerList();
+    if (player) { player.cursorX = e.offsetX; player.cursorY = e.offsetY; }
   }
 
-  // ─── Narrative ──────────────────────────────────────────────────────────────
+  _showNodeCard(node, clientX, clientY) {
+    const card = this.$('node-card');
+    if (!card) return;
+
+    // Position card — keep inside viewport
+    const W = 250, H = 300;
+    let x = clientX + 16;
+    let y = clientY - H / 2;
+    if (x + W > window.innerWidth  - 12) x = clientX - W - 16;
+    if (y < 56)                           y = 56;
+    if (y + H > window.innerHeight - 12) y = window.innerHeight - H - 12;
+    card.style.left = x + 'px';
+    card.style.top  = y + 'px';
+
+    // Avatar & type
+    const { NodeType } = window.GraphModule;
+    const avatars = { USER:'👤', BOT:'🤖', HUB:'🏛️', SERVER:'🖥️', VICTIM:'😰' };
+    const stateColor = { ACTIVE:'#00d4ff', STRESSED:'#ffaa00', AT_RISK:'#ff6b00', COMPROMISED:'#ff3366', RECOVERED:'#00ff9f', SILENCED:'#9d00ff', RESILIENT:'#e8f4ff' };
+    const stateLabel = { ACTIVE:'Activo ✅', STRESSED:'Bajo presión 😰', AT_RISK:'En peligro ⚠️', COMPROMISED:'Comprometido 🔴', RECOVERED:'Recuperado 💚', SILENCED:'Silenciado 🔇', RESILIENT:'Resiliente 💎' };
+
+    this.$('node-card-avatar').textContent  = avatars[node.type] || '👤';
+    this.$('node-card-name').textContent    = node.alias;
+    this.$('node-card-status').textContent  = stateLabel[node.state] || node.state;
+    this.$('node-card-status').style.color  = stateColor[node.state]  || '#aaa';
+
+    // Toxicity mini-bar
+    const toxPct = Math.round((node.emotional?.toxicidad ?? 0) * 100);
+    const toxBar = this.$('node-card-tox-bar');
+    const toxVal = this.$('node-card-tox-val');
+    if (toxBar) { toxBar.style.width = toxPct + '%'; toxBar.className = `card-tox-fill${toxPct > 60 ? ' high' : toxPct > 30 ? ' mid' : ''}`; }
+    if (toxVal) toxVal.textContent = `Toxicidad: ${toxPct}%`;
+
+    // Backstory
+    const bs = this.$('node-card-backstory');
+    if (bs) { bs.textContent = node.backstory || ''; bs.style.display = node.backstory ? '' : 'none'; }
+
+    // Action buttons — contextual
+    const isBot  = node.type === NodeType.BOT;
+    const isSrv  = node.type === NodeType.SERVER;
+    const isBad  = ['COMPROMISED','AT_RISK','STRESSED'].includes(node.state);
+    const hasBrokenEdge = [...(this.gs.graph?.edges.values() || [])].some(
+      ed => (ed.fromId === node.id || ed.toId === node.id) && ed.state === 'BROKEN'
+    );
+
+    let actions = [];
+    if (isBot) {
+      actions = [
+        { key:'neutralize',  label:'⚡ Neutralizar amenaza'      },
+        { key:'trace',       label:'🧵 Rastrear origen del ataque' },
+        { key:'blockflow',   label:'🚫 Bloquear propagación…'     },
+      ];
+    } else if (isSrv) {
+      actions = [
+        { key:'blockflow',   label:'🚫 Bloquear flujo tóxico…'    },
+        { key:'investigate', label:'🔍 Investigar conexiones'      },
+      ];
+    } else {
+      actions = [
+        { key:'investigate', label:'🔍 Investigar conexiones'      },
+      ];
+      if (isBad) actions.push({ key:'trace', label:'🧵 Seguir el rastro' });
+      actions.push({ key:'protect',   label:'🛡 Proteger'           });
+      actions.push({ key:'safepath',  label:'🗺 Trazar ruta segura…' });
+      if (hasBrokenEdge) actions.push({ key:'repair', label:'🔧 Reparar conexiones' });
+    }
+
+    const actDiv = this.$('node-card-actions');
+    actDiv.innerHTML = actions.map(a =>
+      `<button class="card-action-btn" data-action="${a.key}" data-node="${node.id}">${a.label}</button>`
+    ).join('');
+    actDiv.querySelectorAll('.card-action-btn').forEach(btn => {
+      btn.addEventListener('click', () => this._executeAction(btn.dataset.action, btn.dataset.node));
+    });
+
+    card.style.display = 'flex';
+    this._selectedCardNode = node;
+    if (this._lastSelected && this._lastSelected !== node) this._lastSelected.isSelected = false;
+    node.isSelected = true;
+    this._lastSelected = node;
+  }
+
+  _hideNodeCard() {
+    const card = this.$('node-card');
+    if (card) card.style.display = 'none';
+    if (this._selectedCardNode) { this._selectedCardNode.isSelected = false; }
+    this._selectedCardNode = null;
+    this._lastSelected     = null;
+  }
+
+  _refreshNodeCard() {
+    if (!this._selectedCardNode) return;
+    const card = this.$('node-card');
+    if (!card || card.style.display === 'none') return;
+    const stateColor = { ACTIVE:'#00d4ff', STRESSED:'#ffaa00', AT_RISK:'#ff6b00', COMPROMISED:'#ff3366', RECOVERED:'#00ff9f', SILENCED:'#9d00ff', RESILIENT:'#e8f4ff' };
+    const stateLabel = { ACTIVE:'Activo ✅', STRESSED:'Bajo presión 😰', AT_RISK:'En peligro ⚠️', COMPROMISED:'Comprometido 🔴', RECOVERED:'Recuperado 💚', SILENCED:'Silenciado 🔇', RESILIENT:'Resiliente 💎' };
+    const s = this.$('node-card-status');
+    if (s) { s.textContent = stateLabel[this._selectedCardNode.state] || this._selectedCardNode.state; s.style.color = stateColor[this._selectedCardNode.state] || '#aaa'; }
+    const toxPct = Math.round((this._selectedCardNode.emotional?.toxicidad ?? 0) * 100);
+    const toxBar = this.$('node-card-tox-bar');
+    if (toxBar) toxBar.style.width = toxPct + '%';
+  }
+
+  _executeAction(actionKey, nodeId) {
+    const action = ACTIONS[actionKey];
+    if (!action) return;
+
+    if (action.special === 'protect') {
+      this._hideNodeCard();
+      this.gs.protectNode(nodeId, 0);
+      return;
+    }
+    if (action.special === 'neutralize') {
+      this._hideNodeCard();
+      this.gs.neutralizeBot(nodeId, 0);
+      return;
+    }
+
+    if (action.twoNode) {
+      this._pendingAction = { tool: action.tool, firstNodeId: nodeId };
+      this._hideNodeCard();
+      const from = this.gs.graph?.getNode(nodeId);
+      this._showHint(`Ahora haz clic en el nodo destino (desde ${from?.alias})`);
+      return;
+    }
+
+    this._hideNodeCard();
+    this.gs.executeAlgorithm(0, action.tool, nodeId, null);
+  }
+
+  _globalAnalysis() {
+    if (!this.gs.isRunning || !this.gs.graph) return;
+    const firstNode = [...this.gs.graph.nodes.values()][0];
+    if (firstNode) {
+      this._logCase('📡 Iniciando análisis global de la red…', 'info');
+      this.gs.executeAlgorithm(0, 'GLOBALNET', firstNode.id, null);
+    }
+  }
+
+  // ── Case log ─────────────────────────────────────────────────────────────
+  _logCase(message, type = 'info') {
+    if (!this.caseLogEntries) return;
+    const entry = document.createElement('div');
+    entry.className = `log-entry log-${type}`;
+    const now = new Date();
+    const time = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+    entry.innerHTML = `<span class="log-time">${time}</span> ${message}`;
+    this.caseLogEntries.insertBefore(entry, this.caseLogEntries.firstChild);
+    while (this.caseLogEntries.children.length > 30) this.caseLogEntries.removeChild(this.caseLogEntries.lastChild);
+  }
+
+  // ── Hint ─────────────────────────────────────────────────────────────────
+  _showHint(msg) {
+    const el = this.$('hint-box');
+    if (!el) return;
+    if (!msg) { el.classList.remove('visible'); return; }
+    const t = el.querySelector('#hint-text');
+    if (t) t.textContent = msg;
+    el.classList.add('visible');
+    clearTimeout(this._hintTimeout);
+    this._hintTimeout = setTimeout(() => el.classList.remove('visible'), 5000);
+  }
+
+  _startHintSystem() {
+    setTimeout(() => {
+      if (!this.gs.isRunning || this._hintShown.has('first')) return;
+      this._hintShown.add('first');
+      this._showHint('Haz clic en cualquier nodo para ver las opciones');
+    }, 6000);
+  }
+
+  // ── Narrative popup ───────────────────────────────────────────────────────
   _queueNarrative(entry) {
     this._narrativeQueue.push(entry);
     if (!this._currentNarrative) this._showNextNarrative();
@@ -463,27 +541,30 @@ class UIManager {
     if (!this._narrativeQueue.length || !this.narrativeBox) return;
     this._currentNarrative = this._narrativeQueue.shift();
     const n = this._currentNarrative;
-    const avatars = { valeria: '👩‍💻', alex: '🕵️', system: '⚙️', phantom: '☠️' };
-    const colors  = { valeria: '#FF88AA', alex: '#00D4FF', system: '#8BA7CC', phantom: '#FF3B3B' };
-    const npcColor = colors[n.npcId] || '#8BA7CC';
-    const avatar   = avatars[n.npcId] || '💬';
+    const avatars = { valeria:'👩‍💻', alex:'🕵️', system:'⚙️', phantom:'☠️', kai:'👾' };
+    const colors  = { valeria:'#FF88AA', alex:'#00D4FF', system:'#8BA7CC', phantom:'#FF3B3B', kai:'#FF6B35' };
 
-    this.narrativeBox.innerHTML = `<div class="narrative-entry ${n.urgency ? 'urgent' : ''}" style="border-left:3px solid ${npcColor}">
-      <span class="narrative-avatar">${avatar}</span>
-      <span class="narrative-text">${n.text}</span>
-    </div>`;
+    this.narrativeBox.innerHTML = `
+      <div class="narrative-entry" style="border-left:3px solid ${colors[n.npcId]||'#8BA7CC'}">
+        <span class="narrative-avatar">${avatars[n.npcId]||'💬'}</span>
+        <div class="narrative-body">
+          <div class="narrative-npc" style="color:${colors[n.npcId]||'#8BA7CC'}">${n.npcId||'Sistema'}</div>
+          <div class="narrative-text">${n.text}</div>
+        </div>
+        <button class="narrative-close" onclick="this.closest('#narrative-box').classList.remove('visible')">✕</button>
+      </div>`;
     this.narrativeBox.classList.add('visible');
+    this._logCase(`💬 ${n.text.slice(0,90)}${n.text.length>90?'…':''}`, 'narrative');
 
-    const dur = n.urgency ? 5000 : 4000;
-    this._narrativeDisplayTimer = dur;
+    const dur = n.urgency ? 5500 : 4000;
     setTimeout(() => {
       this.narrativeBox?.classList.remove('visible');
       this._currentNarrative = null;
-      setTimeout(() => this._showNextNarrative(), 500);
+      setTimeout(() => this._showNextNarrative(), 600);
     }, dur);
   }
 
-  // ─── Decision ───────────────────────────────────────────────────────────────
+  // ── Decision overlay ──────────────────────────────────────────────────────
   _showDecision(dec) {
     if (!this.decisionsPanel) return;
     this.decisionsPanel.innerHTML = `
@@ -491,7 +572,11 @@ class UIManager {
         <div class="decision-title">⚠ DECISIÓN CRÍTICA</div>
         <div class="decision-text">${dec.text.replace(/\n/g,'<br>')}</div>
         <div class="decision-choices">
-          ${dec.choices.map((c, i) => `<button class="choice-btn" onclick="window.Game.resolveDecision(${i})">${c.text}</button>`).join('')}
+          ${dec.choices.map((c,i) =>
+            `<button class="choice-btn" onclick="window.Game.resolveDecision(${i})">
+              <span class="choice-num">${i+1}</span> ${c.text}
+            </button>`
+          ).join('')}
         </div>
       </div>`;
     this.decisionsPanel.style.display = 'flex';
@@ -501,213 +586,62 @@ class UIManager {
     if (this.decisionsPanel) this.decisionsPanel.style.display = 'none';
   }
 
-  // ─── Toasts & special overlays ─────────────────────────────────────────────
-  _showObjectiveToast(obj) {
-    this._toastMsg(`✅ ${obj.text} (+${obj.points} pts)`, 'success');
-  }
-
+  // ── Sinergia toast ────────────────────────────────────────────────────────
   _showSinergia(s) {
     if (!this.sinergiaToast) return;
-    this._sinergiaName = s.name;
-    this.sinergiaToast.innerHTML = `<div class="sinergia-name">⚡ SINERGIA: ${s.name}</div><div class="sinergia-desc">${s.bonus}</div>`;
+    this.sinergiaToast.innerHTML = `
+      <div class="sinergia-icon">⚡</div>
+      <div><div class="sinergia-name">${s?.name||''}</div><div class="sinergia-desc">${s?.bonus||''}</div></div>`;
     this.sinergiaToast.classList.add('visible');
-    setTimeout(() => this.sinergiaToast.classList.remove('visible'), 3500);
+    setTimeout(() => this.sinergiaToast?.classList.remove('visible'), 3500);
   }
 
-  _showPathInfo(d) {
-    const cost = d.cost === Infinity ? '∞' : d.cost.toFixed(1);
-    this._toastMsg(`🟡 Ruta Dijkstra: ${d.path.length} nodos · Costo: ${cost}`, 'info');
-  }
-
-  _showFloydInfo(d) {
-    this._toastMsg(`🔴 GLOBALNET: Nodo más central: ${d.mostCentral}`, 'info');
-  }
-
-  _showFFInfo(d) {
-    this._toastMsg(`⚡ FLOWGATE: Flujo máximo = ${d.maxFlow} · Corte mínimo: ${d.minCutEdges.length} aristas`, 'info');
-  }
-
-  _showMSTInfo(d) {
-    this._toastMsg(`🟢 WELDER: MST completo · Costo total = ${d.totalCost.toFixed(1)}`, 'info');
-  }
-
-  _toastMsg(msg, type = 'info') {
-    const el = document.createElement('div');
-    el.className = `toast toast-${type}`;
-    el.textContent = msg;
-    document.body.appendChild(el);
-    requestAnimationFrame(() => el.classList.add('visible'));
-    setTimeout(() => { el.classList.remove('visible'); setTimeout(() => el.remove(), 400); }, 3500);
-  }
-
-  _flashHUD(type) {
-    const hud = this.$('hud-bar');
-    if (!hud) return;
-    hud.classList.add(`flash-${type}`);
-    setTimeout(() => hud.classList.remove(`flash-${type}`), 500);
-  }
-
-  _showHint(msg) {
-    const el = this.$('hint-box');
-    if (!el) return;
-    el.textContent = `💡 ${msg}`;
-    el.classList.add('visible');
-    clearTimeout(this._hintTimeout);
-    this._hintTimeout = setTimeout(() => el.classList.remove('visible'), 4000);
-  }
-
-  _startHintSystem() {
-    // Show hints when player is idle
-    setInterval(() => {
-      if (!this.gs.isRunning) return;
-      const player = this.gs.localPlayer;
-      const compromised = this.gs.graph.getNodesByState(window.GraphModule.NodeState.COMPROMISED);
-      if (!player?.selectedTool && compromised.length > 0 && !this._hintShown.has('first_scan')) {
-        this._hintShown.add('first_scan');
-        this._showHint('Selecciona SCANNER (Q) y haz click en un nodo comprometido (rojo) para mapearlo con BFS.');
-      }
-    }, 20000);
-  }
-
-  // ─── Canvas input ──────────────────────────────────────────────────────────
-  _onCanvasClick(e) {
-    const node = this.renderer.getNodeAt(e.offsetX, e.offsetY);
-    const player = this.gs.localPlayer;
-    if (!player) return;
-
-    if (node) {
-      const tool = player.selectedTool;
-      const { TOOLS: T } = window.GameStateModule;
-      const toolDef = T[tool];
-
-      // Algorithms needing 2 nodes
-      if (tool && ['PATHFINDER', 'FLOWGATE', 'TRACER'].includes(tool)) {
-        if (!player.selectedNode) {
-          player.selectedNode = node;
-          node.isSelected = true;
-          this._showHint(`Origen: ${node.alias}. Ahora haz click en el nodo DESTINO.`);
-        } else {
-          const startNode = player.selectedNode;
-          startNode.isSelected = false;
-          player.selectedNode = null;
-          this.gs.executeAlgorithm(this.gs.localPlayerIdx, tool, startNode.id, node.id);
-          this.net?.sendAlgorithmExecution(toolDef?.algorithm, startNode.id, node.id);
-        }
-      } else if (tool) {
-        // Single-node algorithms
-        if (player.selectedNode) player.selectedNode.isSelected = false;
-        player.selectedNode = node;
-        node.isSelected = true;
-        this.gs.executeAlgorithm(this.gs.localPlayerIdx, tool, node.id, null);
-        this.net?.sendAlgorithmExecution(toolDef?.algorithm, node.id, null);
-      } else {
-        // Info mode
-        if (player.selectedNode) player.selectedNode.isSelected = false;
-        player.selectedNode = node;
-        node.isSelected = true;
-        this._showNodeInfo(node);
-      }
-    } else {
-      // Deselect
-      if (player.selectedNode) { player.selectedNode.isSelected = false; player.selectedNode = null; }
-    }
-    this._updateToolPanel();
-  }
-
-  _onCanvasRightClick(e) {
-    const node = this.renderer.getNodeAt(e.offsetX, e.offsetY);
-    if (node) {
-      const player = this.gs.localPlayer;
-      if (!player) return;
-      // Quick protect / neutralize
-      if (node.type === 'BOT') this.gs.neutralizeBot(node.id, this.gs.localPlayerIdx);
-      else this.gs.protectNode(node.id, this.gs.localPlayerIdx);
-    }
-  }
-
-  _onCanvasMouseMove(e) {
-    // Send cursor position to other players
-    const w = this.renderer.camera.screenToWorld(e.offsetX, e.offsetY);
-    this.net?.sendCursorMove(e.offsetX, e.offsetY);
-    const player = this.gs.localPlayer;
-    if (player) { player.cursorX = e.offsetX; player.cursorY = e.offsetY; }
-  }
-
-  _onKeyDown(e) {
-    if (!this.gs.isRunning) return;
-    const key = e.key.toUpperCase();
-
-    // Player 1 keys: Q W E R T Y U
-    const p1KeyMap = { Q:'SCANNER', W:'TRACER', E:'PATHFINDER', R:'GLOBALNET', T:'WELDER', Y:'WELDER_K', U:'FLOWGATE' };
-    // Player 2 keys: 1 2 3 4 5 6 7
-    const p2KeyMap = { '1':'SCANNER','2':'TRACER','3':'PATHFINDER','4':'GLOBALNET','5':'WELDER','6':'WELDER_K','7':'FLOWGATE' };
-
-    if (p1KeyMap[key] && this.gs.players[0]) {
-      this._selectToolForPlayer(0, p1KeyMap[key]);
-    } else if (p2KeyMap[key] && this.gs.players[1]) {
-      this._selectToolForPlayer(1, p2KeyMap[key]);
-    }
-
-    // ESC clears selection
-    if (e.key === 'Escape') {
-      const p = this.gs.localPlayer;
-      if (p) { p.selectedTool = null; if (p.selectedNode) { p.selectedNode.isSelected = false; p.selectedNode = null; } }
-      this._updateToolPanel();
-    }
-
-    // Space: pause propagation
-    if (e.key === ' ' && e.ctrlKey) { e.preventDefault(); this.gs.propagation?.pause(); setTimeout(() => this.gs.propagation?.resume(), 3000); }
-  }
-
-  _selectToolForPlayer(playerIdx, toolName) {
-    if (playerIdx !== this.gs.localPlayerIdx) {
-      // P2 local: switch active player temporarily
-      this.gs.localPlayerIdx = playerIdx;
-    }
-    this._selectTool(toolName);
-  }
-
-  // ─── Results ────────────────────────────────────────────────────────────────
+  // ── Results screen ────────────────────────────────────────────────────────
   _showResults(d) {
-    const { ending, stats, result } = d;
+    const { ending, stats } = d;
+
     if (this.resultsTitle) {
-      this.resultsTitle.textContent = ending.title;
-      this.resultsTitle.style.color = ending.color;
+      this.resultsTitle.textContent  = ending.title || 'Caso cerrado';
+      this.resultsTitle.style.color  = ending.color || '#00d4ff';
     }
     if (this.resultsNarrative) {
-      this.resultsNarrative.innerHTML = ending.narrative.map(line => `<p>${line}</p>`).join('');
+      this.resultsNarrative.innerHTML = (ending.narrative || []).map(l => `<p>${l}</p>`).join('');
     }
 
-    const algos = Object.entries(stats.algoExecutions || {})
-      .map(([k, v]) => `<li>${k}: <strong>${v}</strong> veces</li>`).join('');
+    const algoRows = Object.entries(stats.algoExecutions || {})
+      .map(([k,v]) => `<div class="algo-row"><span>${TOOL_LABELS[k]||k}</span><span class="algo-count">${v}×</span></div>`)
+      .join('');
 
     if (this.resultsStats) {
       this.resultsStats.innerHTML = `
         <div class="stat-grid">
-          <div class="stat-item"><span class="stat-val">${stats.totalScore.toLocaleString()}</span><span>Puntos</span></div>
-          <div class="stat-item"><span class="stat-val">${stats.nodesSaved}</span><span>Nodos salvados</span></div>
-          <div class="stat-item"><span class="stat-val">${stats.botsNeutralized}</span><span>Bots neutralizados</span></div>
-          <div class="stat-item"><span class="stat-val">${Math.round(stats.timePlayed)}s</span><span>Tiempo jugado</span></div>
-          <div class="stat-item"><span class="stat-val">${stats.synergiesActivated}</span><span>Sinergias</span></div>
-          <div class="stat-item"><span class="stat-val">${stats.totalAlgos}</span><span>Algoritmos usados</span></div>
+          <div class="stat-card"><div class="stat-value">${(stats.totalScore||0).toLocaleString()}</div><div class="stat-label">PUNTOS</div></div>
+          <div class="stat-card"><div class="stat-value">${stats.nodesSaved||0}</div><div class="stat-label">NODOS SALVADOS</div></div>
+          <div class="stat-card"><div class="stat-value">${stats.botsNeutralized||0}</div><div class="stat-label">AMENAZAS NEUTRALIZADAS</div></div>
+          <div class="stat-card"><div class="stat-value">${Math.round(stats.timePlayed||0)}s</div><div class="stat-label">TIEMPO</div></div>
+          <div class="stat-card"><div class="stat-value">${stats.synergiesActivated?.size||0}</div><div class="stat-label">COMBOS</div></div>
+          <div class="stat-card"><div class="stat-value">${stats.totalAlgos||0}</div><div class="stat-label">ACCIONES</div></div>
         </div>
-        <ul class="algo-breakdown">${algos}</ul>`;
+        ${algoRows ? `<div class="algo-breakdown-title">ACCIONES REALIZADAS</div><div class="algo-breakdown">${algoRows}</div>` : ''}`;
     }
 
-    // Save to ranking
-    const teamName = this.gs.players.map(p => p.name).join(' & ');
+    const endingKey = d.result === 'WIN' ? ((stats.nodesSaved||0) >= 10 ? 'A' : 'B') : 'C';
+    const badge = this.$('ending-badge');
+    if (badge) { badge.textContent = `CASO ${endingKey}`; badge.className = `ending-badge ending-${endingKey}`; }
+
     this.ranking.addEntry({
-      teamName, score: stats.totalScore, missionId: this.gs.mission?.id,
-      missionName: this.gs.mission?.title, nodesSaved: stats.nodesSaved,
-      algosUsed: stats.totalAlgos, time: stats.timePlayed, ending: d.result === 'WIN' ? d.ending.minHealthy >= 0.8 ? 'A' : 'B' : 'C',
+      teamName:    this.gs.players.map(p => p.name).join(' & '),
+      score:       stats.totalScore,
+      missionId:   this.gs.mission?.id,
+      missionName: this.gs.mission?.title,
+      nodesSaved:  stats.nodesSaved,
+      algosUsed:   stats.totalAlgos,
+      time:        stats.timePlayed,
+      ending:      endingKey,
     });
 
-    // Next mission button
     const nextId = (this.gs.mission?.id || 0) + 1;
-    if (this.btnNextMission) {
-      this.btnNextMission.style.display = MISSIONS[nextId] ? '' : 'none';
-      this.btnNextMission.textContent = `▶ Misión ${nextId}: ${MISSIONS[nextId]?.title || ''}`;
-    }
+    if (this.btnNextMission) this.btnNextMission.style.display = MISSIONS[nextId] ? '' : 'none';
 
     this.showScreen('results');
   }
@@ -715,24 +649,23 @@ class UIManager {
   _nextMission() {
     const nextId = (this.gs.mission?.id || 0) + 1;
     if (!MISSIONS[nextId]) return;
-    this._setupLocalPlayers(this.gs.players.length);
+    this._setupPlayer();
     this.gs.loadMission(nextId);
     this._showBriefing(nextId);
   }
 
-  // ─── Ranking ─────────────────────────────────────────────────────────────
+  // ── Ranking ───────────────────────────────────────────────────────────────
   async _showRanking() {
     this.showScreen('ranking');
     const entries = await this.ranking.getGlobal();
     if (this.rankingTable) this.rankingTable.innerHTML = this.ranking.renderTable(entries);
   }
 
-  // ─── Tick (called from main loop) ──────────────────────────────────────────
+  // ── Tick (game loop) ──────────────────────────────────────────────────────
   tick(dt) {
     if (!this.gs.isRunning) return;
     this._updateHUD();
-    if (this.gs.activeAlgorithms.length > 0 || Date.now() % 30 < 2) this._updateToolPanel();
-    if (Date.now() % 15 < 2) this._updatePlayerList();
+    if (this._selectedCardNode) this._refreshNodeCard();
   }
 }
 
