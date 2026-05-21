@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CyberDetective: Red en Crisis</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <style>
+    #error-overlay { display:none; position:fixed; inset:0; background:#000; color:#ff3366;
+      font-family:monospace; font-size:13px; padding:20px; z-index:9999; overflow:auto; white-space:pre; }
+  </style>
+</head>
+<body>
+<div id="error-overlay"></div>
+<script>
+  window.onerror = function(msg, src, line, col, err) {
+    var o = document.getElementById('error-overlay');
+    o.style.display = 'block';
+    o.textContent += '[ERROR] ' + msg + '\n  en ' + src + ':' + line + '\n' + (err?.stack || '') + '\n\n';
+  };
+  window.addEventListener('unhandledrejection', function(e) {
+    var o = document.getElementById('error-overlay');
+    o.style.display = 'block';
+    o.textContent += '[PROMISE] ' + (e.reason?.stack || e.reason) + '\n\n';
+  });
+</script>
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!--  SCREEN: MAIN MENU                                                        -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<div id="screen-menu" class="screen active">
+  <div class="menu-bg-grid"></div>
+  <div class="menu-scanline"></div>
+
+  <header class="menu-header">
+    <div class="menu-logo">
+      <span class="logo-cyber">CYBER</span><span class="logo-detective">DETECTIVE</span>
+      <div class="logo-sub">RED EN CRISIS</div>
+    </div>
+    <div class="menu-tagline">Algoritmos contra el caos digital</div>
+  </header>
+
+  <div class="menu-mission-wrap">
+    <select id="mission-select" class="select-input select-mission">
+      <option value="1">Misión 1 — Rastros del Acoso</option>
+      <option value="2">Misión 2 — Ruta Segura</option>
+      <option value="3">Misión 3 — Reconstruir la Red</option>
+      <option value="4">Misión 4 — Control del Impacto</option>
+      <option value="5">Misión 5 — El Núcleo (Final)</option>
+    </select>
+  </div>
+
+  <nav class="menu-nav">
+    <button class="menu-btn btn-primary" id="btn-solo">
+      <span class="btn-icon">⬡</span> INICIAR MISIÓN
+    </button>
+    <button class="menu-btn btn-secondary" id="btn-multi">
+      <span class="btn-icon">⬡</span> MULTIJUGADOR
+    </button>
+    <button class="menu-btn btn-accent" id="btn-demo">
+      <span class="btn-icon">⬡</span> DEMO RÁPIDA
+    </button>
+    <button class="menu-btn btn-ghost" id="btn-ranking">
+      <span class="btn-icon">⬡</span> CLASIFICACIÓN
+    </button>
+  </nav>
+
+  <footer class="menu-footer">
+    <span>Laboratorio 2 EDD &nbsp;|&nbsp; Cyberpunk Graph Engine v1.0</span>
+  </footer>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!--  SCREEN: LOBBY (Multiplayer)                                              -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<div id="screen-lobby" class="screen">
+  <div class="lobby-header">
+    <h1 class="screen-title">SALA MULTIJUGADOR</h1>
+  </div>
+
+  <div class="lobby-body">
+    <!-- Left: create / join -->
+    <div class="lobby-panel">
+      <section class="lobby-section">
+        <h3 class="section-title">TU NOMBRE</h3>
+        <input id="input-player-name" class="text-input" type="text"
+               placeholder="Detective Alex" maxlength="20" />
+      </section>
+
+      <section class="lobby-section">
+        <h3 class="section-title">CREAR SALA</h3>
+        <select id="mission-select-lobby" class="select-input">
+          <option value="1">Misión 1</option>
+          <option value="2">Misión 2</option>
+          <option value="3">Misión 3</option>
+          <option value="4">Misión 4</option>
+          <option value="5">Misión 5</option>
+        </select>
+        <button class="btn-primary-sm" id="btn-create-room">CREAR SALA</button>
+      </section>
+
+      <div class="lobby-divider">— O —</div>
+
+      <section class="lobby-section">
+        <h3 class="section-title">UNIRSE A SALA</h3>
+        <input id="input-join-code" class="text-input code-input"
+               type="text" placeholder="CÓDIGO" maxlength="4" />
+        <button class="btn-secondary-sm" id="btn-join-room">UNIRSE</button>
+      </section>
+
+      <button class="btn-ghost-sm" id="btn-leave-lobby">← MENÚ PRINCIPAL</button>
+    </div>
+
+    <!-- Right: player list -->
+    <div class="lobby-panel">
+      <h3 class="section-title">JUGADORES EN SALA</h3>
+      <div id="lobby-code" class="lobby-code-display">Código: <span class="room-code">----</span></div>
+      <div id="lobby-players" class="lobby-player-list">
+        <div class="lobby-empty">Esperando jugadores…</div>
+      </div>
+      <button class="btn-ready" id="btn-ready">¡LISTO!</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!--  SCREEN: BRIEFING                                                         -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<div id="screen-briefing" class="screen">
+  <div class="briefing-content">
+    <div class="briefing-header">
+      <div class="briefing-badge">CASO CLASIFICADO</div>
+      <h1 class="brief-title" id="brief-title">MISIÓN</h1>
+    </div>
+
+    <div class="briefing-body">
+      <div id="briefing-text" class="briefing-text-content"></div>
+
+      <div class="controls-section">
+        <h3 class="brief-section-title">CONTROLES</h3>
+        <div class="controls-grid">
+          <div class="controls-col">
+            <div class="controls-label">JUGADOR 1 — Q W E R T Y U</div>
+            <div class="controls-keys">Clic izquierdo — seleccionar/ejecutar nodo</div>
+            <div class="controls-keys">Clic derecho — acción rápida</div>
+            <div class="controls-keys">ESC — deseleccionar</div>
+          </div>
+          <div class="controls-col">
+            <div class="controls-label">JUGADOR 2 — 1 2 3 4 5 6 7</div>
+            <div class="controls-keys">Ctrl+Espacio — pausar propagación (3s)</div>
+            <div class="controls-keys">Clic en nodo (sin herramienta) — ver info</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="briefing-footer">
+      <button class="btn-ghost" id="btn-back-menu">← MENÚ</button>
+      <button class="btn-start-big" id="btn-start-mission">⬡ INICIAR MISIÓN</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!--  SCREEN: GAME                                                             -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<div id="screen-game" class="screen">
+
+  <!-- ── HUD Top Bar ── -->
+  <div class="hud-top">
+    <div class="hud-left">
+      <div class="hud-mission-name" id="hud-mission">MISIÓN</div>
+    </div>
+
+    <div class="hud-center">
+      <div class="hud-tox-wrap">
+        <span class="hud-label">TOXICIDAD</span>
+        <div class="hud-tox-track">
+          <div id="hud-tox-bar" class="hud-tox-bar"></div>
+        </div>
+        <span class="hud-tox-pct" id="hud-toxicity">0%</span>
+      </div>
+      <div class="hud-timer" id="hud-timer">20:00</div>
+    </div>
+
+    <div class="hud-right">
+      <button class="hud-btn" onclick="window.Game.togglePause()">⏸ PAUSA</button>
+      <button class="hud-btn hud-btn-danger" onclick="window.Game.showMenu()">✕ SALIR</button>
+    </div>
+  </div>
+
+  <!-- ── Canvas ── -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- ── Left Panel: Players + Tools ── -->
+  <aside class="side-panel side-left">
+
+    <!-- Player list (names + energy) -->
+    <div id="player-list" class="player-list-wrap"></div>
+
+    <!-- Energy bar for local player -->
+    <div class="energy-wrap-hud">
+      <span class="hud-label">ENERGÍA</span>
+      <div class="energy-track">
+        <div class="energy-bar" id="energy-bar"></div>
+      </div>
+    </div>
+
+    <!-- Tool panel filled by ui.js -->
+    <div class="tool-panel" id="tool-panel"></div>
+  </aside>
+
+  <!-- ── Right Panel: Info + Objectives + Log ── -->
+  <aside class="side-panel side-right">
+    <div class="info-panel" id="info-panel">
+      <div class="info-placeholder">Clic en un nodo para ver detalles</div>
+    </div>
+
+    <div class="objectives-panel">
+      <div class="panel-title">OBJETIVOS</div>
+      <div id="objective-list" class="objective-list"></div>
+    </div>
+
+    <div class="event-panel" id="event-panel">
+      <div class="panel-title">REGISTRO</div>
+      <div class="event-log" id="event-log"></div>
+    </div>
+  </aside>
+
+  <!-- ── Narrative Box ── -->
+  <div id="narrative-wrap" class="narrative-wrap" style="display:none">
+    <div id="narrative-box" class="narrative-box">
+      <div class="npc-avatar" id="npc-avatar">💬</div>
+      <div class="narrative-content">
+        <div class="npc-name" id="npc-name"></div>
+        <div class="narrative-text" id="narrative-text"></div>
+      </div>
+      <button class="narrative-close"
+              onclick="document.getElementById('narrative-wrap').style.display='none'">✕</button>
+    </div>
+  </div>
+
+  <!-- ── Decision Panel ── -->
+  <div id="decision-panel" class="decision-overlay" style="display:none">
+    <div class="decision-box">
+      <div class="decision-urgency" id="decision-urgency">⚠ DECISIÓN REQUERIDA</div>
+      <div class="decision-text" id="decision-text"></div>
+      <div class="decision-choices" id="decision-choices"></div>
+    </div>
+  </div>
+
+  <!-- ── Floyd Matrix Overlay ── -->
+  <div id="floyd-overlay" class="floyd-overlay" style="display:none">
+    <div class="floyd-box">
+      <div class="floyd-title">GLOBALNET — Matriz de Distancias</div>
+      <div id="floyd-matrix" class="floyd-matrix"></div>
+      <button class="btn-ghost-sm"
+              onclick="document.getElementById('floyd-overlay').style.display='none'">CERRAR</button>
+    </div>
+  </div>
+
+  <!-- ── Sinergia Toast ── -->
+  <div id="sinergia-toast" class="sinergia-toast" style="display:none">
+    <div class="sinergia-icon">⚡</div>
+    <div class="sinergia-info">
+      <div class="sinergia-label">SINERGÍA ACTIVADA</div>
+      <div class="sinergia-name" id="sinergia-name"></div>
+    </div>
+  </div>
+
+  <!-- ── Generic Toasts ── -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- ── Hint Box ── -->
+  <div id="hint-box" class="hint-box" style="display:none">
+    <span class="hint-icon">💡</span>
+    <span id="hint-text"></span>
+  </div>
+
+  <!-- ── Min-cut float button (appears after Ford-Fulkerson) ── -->
+  <div id="mincut-action" class="action-float" style="display:none">
+    <button class="btn-action-float" onclick="window.Game.applyMinCut()">
+      ✂ APLICAR CORTE MÍNIMO
+    </button>
+  </div>
+
+</div><!-- /screen-game -->
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!--  SCREEN: RESULTS                                                          -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<div id="screen-results" class="screen">
+  <div class="results-content">
+    <div class="results-header">
+      <div class="ending-badge" id="ending-badge">FINAL</div>
+      <h1 id="results-title" class="results-title">Misión completada</h1>
+    </div>
+
+    <div class="results-body">
+      <div id="results-narrative" class="results-narrative"></div>
+      <div id="results-stats"></div>
+    </div>
+
+    <div class="results-actions">
+      <button class="btn-primary" id="btn-next-mission" style="display:none">
+        ▶ SIGUIENTE MISIÓN
+      </button>
+      <button class="btn-ghost" id="btn-main-menu-from-results">MENÚ PRINCIPAL</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!--  SCREEN: RANKING                                                          -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<div id="screen-ranking" class="screen">
+  <div class="ranking-content">
+    <div class="ranking-header">
+      <h1 class="screen-title">CLASIFICACIÓN</h1>
+      <button class="btn-ghost-sm" id="btn-close-ranking">← MENÚ</button>
+    </div>
+
+    <div class="ranking-tabs">
+      <button class="tab-btn active" id="tab-local"
+              onclick="window.UIModule.uiManager?._showRanking('local')">LOCAL</button>
+      <button class="tab-btn" id="tab-global"
+              onclick="window.UIModule.uiManager?._showRanking('global')">GLOBAL</button>
+    </div>
+
+    <div class="ranking-table-wrap">
+      <div id="ranking-table-body"></div>
+    </div>
+
+    <div class="ranking-footer">
+      <button class="btn-ghost-sm danger"
+              onclick="if(confirm('¿Borrar clasificación local?')){ window.UIModule.uiManager?.ranking.clearLocal(); window.UIModule.uiManager?._showRanking(); }">
+        BORRAR LOCAL
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!--  SCRIPTS — order matters                                                  -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<script src="js/graph.js"></script>
+<script src="js/algorithms.js"></script>
+<script src="js/propagation.js"></script>
+<script src="js/particles.js"></script>
+<script src="js/sound.js"></script>
+<script src="js/missions.js"></script>
+<script src="js/gamestate.js"></script>
+<script src="js/renderer.js"></script>
+<script src="js/network.js"></script>
+<script src="js/ranking.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+
+</body>
+</html>
